@@ -1,6 +1,7 @@
 //! Wire format of the anime service's `download` server-sent events.
 
 use domain::DownloadVariant;
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer};
 use std::num::TryFromIntError;
 use url::Url;
@@ -21,8 +22,11 @@ pub struct DownloadCollection {
     pub downloads: Vec<Download>,
     /// Show metadata matched by the service. Purely cosmetic, so a malformed value is dropped
     /// instead of failing the whole message.
-    #[serde(default, deserialize_with = "lenient_show")]
+    #[serde(default, deserialize_with = "lenient")]
     pub show: Option<Show>,
+    /// TMDB season and episode numbers. Optional extra information, so it is treated like `show`.
+    #[serde(default, deserialize_with = "lenient")]
+    pub tmdb: Option<Tmdb>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -36,19 +40,53 @@ pub struct Show {
     #[serde(default)]
     pub original_name: Option<String>,
     #[serde(default)]
-    pub overview: Option<String>,
-    #[serde(default)]
     pub poster_url: Option<String>,
     #[serde(default)]
     pub backdrop_url: Option<String>,
 }
 
-fn lenient_show<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Show>, D::Error> {
+/// Either `episode` or `episodes` is sent, depending on the kind of release.
+#[derive(Debug, Deserialize)]
+pub struct Tmdb {
+    pub season: TmdbSeason,
+    #[serde(default)]
+    pub episode: Option<TmdbEpisode>,
+    #[serde(default)]
+    pub episodes: Option<TmdbEpisodeRange>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct TmdbSeason {
+    pub number: u32,
+    #[serde(default)]
+    pub poster_url: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct TmdbEpisode {
+    pub number: u32,
+    #[serde(default)]
+    pub name: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct TmdbEpisodeRange {
+    pub start: u32,
+    pub end: u32,
+}
+
+/// Drops a malformed value instead of failing to deserialize what contains it.
+fn lenient<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: DeserializeOwned,
+{
     let value = Option::<serde_json::Value>::deserialize(deserializer)?;
     Ok(value.and_then(|value| match serde_json::from_value(value) {
-        Ok(show) => Some(show),
+        Ok(parsed) => Some(parsed),
         Err(err) => {
-            tracing::warn!("Ignoring malformed show metadata: {err}");
+            let kind = std::any::type_name::<T>();
+            tracing::warn!("Ignoring malformed {kind} metadata: {err}");
             None
         }
     }))
@@ -86,9 +124,11 @@ impl TryFrom<DownloadCollection> for domain::DownloadCollection {
     type Error = Error;
 
     fn try_from(value: DownloadCollection) -> Result<Self, Self::Error> {
+        let variant = value.variant.into();
+        let tmdb = value.tmdb.and_then(|tmdb| tmdb_match(&variant, tmdb));
         Ok(Self {
             title: value.title,
-            variant: value.variant.into(),
+            variant,
             created_at: value.created_at,
             updated_at: value.updated_at,
             downloads: value
@@ -97,6 +137,7 @@ impl TryFrom<DownloadCollection> for domain::DownloadCollection {
                 .map(domain::Download::try_from)
                 .collect::<Result<Vec<_>, _>>()?,
             show: value.show.map(Into::into),
+            tmdb,
         })
     }
 }
@@ -109,11 +150,34 @@ impl From<Show> for domain::Show {
             name: value.name,
             romaji_name: non_empty(value.romaji_name),
             original_name: non_empty(value.original_name),
-            overview: non_empty(value.overview),
-            poster_url: valid_url("poster_url", value.poster_url),
-            backdrop_url: valid_url("backdrop_url", value.backdrop_url),
+            poster_url: valid_url("show poster_url", value.poster_url),
+            backdrop_url: valid_url("show backdrop_url", value.backdrop_url),
         }
     }
+}
+
+/// Converts a TMDB match, keeping it only when it numbers the same kind of release as `variant`.
+fn tmdb_match(variant: &DownloadVariant, value: Tmdb) -> Option<domain::TmdbMatch> {
+    let episodes = match (variant, value.episode, value.episodes) {
+        (DownloadVariant::Episode(_), Some(episode), None) => domain::TmdbEpisodes::Episode {
+            number: episode.number,
+            name: non_empty(episode.name),
+        },
+        (DownloadVariant::Batch(_), None, Some(range)) => {
+            domain::TmdbEpisodes::Batch(range.start..=range.end)
+        }
+        _ => {
+            tracing::warn!("Ignoring TMDB metadata that does not fit the release {variant}");
+            return None;
+        }
+    };
+    Some(domain::TmdbMatch {
+        season: domain::TmdbSeason {
+            number: value.season.number,
+            poster_url: valid_url("season poster_url", value.season.poster_url),
+        },
+        episodes,
+    })
 }
 
 fn non_empty(value: Option<String>) -> Option<String> {
@@ -126,7 +190,7 @@ fn valid_url(field: &str, value: Option<String>) -> Option<String> {
     match Url::parse(&value) {
         Ok(url) if matches!(url.scheme(), "http" | "https") => Some(value),
         _ => {
-            tracing::warn!("Ignoring invalid show {field}: {value:?}");
+            tracing::warn!("Ignoring invalid {field}: {value:?}");
             None
         }
     }
@@ -213,6 +277,7 @@ mod tests {
                 updated_at: ts("2026-11-20T16:02:28Z"),
                 downloads: expected_downloads(),
                 show: None,
+                tmdb: None,
             }
         );
     }
@@ -291,7 +356,6 @@ mod tests {
                 name: "Show".into(),
                 romaji_name: Some("Shouu".into()),
                 original_name: Some("ショー".into()),
-                overview: Some("About".into()),
                 poster_url: Some("https://p/x.jpg".into()),
                 backdrop_url: Some("https://b/x.jpg".into()),
             })
@@ -308,7 +372,6 @@ mod tests {
         assert_eq!(show.tvdb_id, None);
         assert_eq!(show.romaji_name, None);
         assert_eq!(show.original_name, None);
-        assert_eq!(show.overview, None);
         assert_eq!(show.poster_url, None);
         assert_eq!(show.backdrop_url, None);
     }
@@ -320,7 +383,7 @@ mod tests {
         ))
         .show
         .unwrap();
-        assert_eq!(show.overview.as_deref(), Some("About"));
+        assert_eq!(show.name, "Show");
         assert_eq!(show.poster_url, None);
         assert_eq!(show.backdrop_url, None);
     }
@@ -332,6 +395,172 @@ mod tests {
             assert_eq!(collection.show, None, "{show}");
             assert_eq!(collection.title, "Show");
         }
+    }
+
+    /// A release with the given variant fields and, when not empty, extra fields such as `tmdb`.
+    fn release_json(variant: &str, extra: &str) -> String {
+        format!(
+            r#"{{"title":"Show",{variant},{extra}"created_at":"2026-11-20T16:02:24Z",
+            "updated_at":"2026-11-20T16:02:28Z","downloads":{DOWNLOADS}}}"#
+        )
+    }
+
+    const EPISODE_9: &str = r#""variant":"episode","episode":9"#;
+    const BATCH: &str = r#""variant":"batch","start":1,"end":24"#;
+    const MOVIE: &str = r#""variant":"movie""#;
+
+    fn episode_match(
+        season: u32,
+        poster_url: Option<&str>,
+        number: u32,
+        name: Option<&str>,
+    ) -> domain::TmdbMatch {
+        domain::TmdbMatch {
+            season: domain::TmdbSeason {
+                number: season,
+                poster_url: poster_url.map(Into::into),
+            },
+            episodes: domain::TmdbEpisodes::Episode {
+                number,
+                name: name.map(Into::into),
+            },
+        }
+    }
+
+    fn release_number(collection: &domain::DownloadCollection) -> u32 {
+        match &collection.variant {
+            DownloadVariant::Episode(episode) => episode.number,
+            other => panic!("not an episode: {other}"),
+        }
+    }
+
+    #[test]
+    fn single_episode_with_every_field() {
+        let json = release_json(
+            r#""variant":"episode","episode":9,"decimal":5,"version":2,"extra":"END""#,
+            r#""show":{"tmdb_id":1001,"tvdb_id":424242,"name":"Sample Show","original_name":"サンプル",
+            "romaji_name":"Sanpuru","overview":"Show synopsis","poster_url":"https://p/show.jpg",
+            "backdrop_url":"https://b/show.jpg"},
+            "tmdb":{"season":{"number":2,"poster_url":"https://p/season.jpg","overview":"Season synopsis"},
+            "episode":{"number":9,"name":"Episode title"}},"#,
+        );
+        let collection = parse(&json);
+        assert_eq!(
+            collection.variant,
+            DownloadVariant::Episode(domain::Episode {
+                number: 9,
+                decimal: Some(5),
+                version: Some(2),
+                extra: Some("END".into()),
+            })
+        );
+        assert_eq!(collection.numbering().to_string(), "[S2 Ep 9.5v2END]");
+        assert_eq!(
+            collection.tmdb,
+            Some(episode_match(
+                2,
+                Some("https://p/season.jpg"),
+                9,
+                Some("Episode title")
+            ))
+        );
+        assert_eq!(collection.show.unwrap().tvdb_id, Some(424_242));
+    }
+
+    #[test]
+    fn tmdb_numbers_are_kept_apart_from_the_release_numbers() {
+        let json = release_json(
+            r#""variant":"episode","episode":10"#,
+            r#""tmdb":{"season":{"number":1},"episode":{"number":38}},"#,
+        );
+        let collection = parse(&json);
+        assert_eq!(release_number(&collection), 10);
+        assert_eq!(collection.tmdb, Some(episode_match(1, None, 38, None)));
+        assert_eq!(collection.numbering().to_string(), "[S1 Ep 38]");
+    }
+
+    #[test]
+    fn batch_with_tmdb_episodes() {
+        let json = release_json(
+            BATCH,
+            r#""tmdb":{"season":{"number":3},"episodes":{"start":13,"end":36}},"#,
+        );
+        let collection = parse(&json);
+        assert_eq!(collection.variant, DownloadVariant::Batch(1..=24));
+        assert_eq!(
+            collection.tmdb.as_ref().unwrap().episodes,
+            domain::TmdbEpisodes::Batch(13..=36)
+        );
+        assert_eq!(collection.numbering().to_string(), "[S3 Batch (13-36)]");
+    }
+
+    #[test]
+    fn missing_tmdb_keeps_the_release_numbering() {
+        for (variant, numbering) in [
+            (EPISODE_9, "[Ep 9]"),
+            (BATCH, "[Batch (1-24)]"),
+            (MOVIE, "[Movie]"),
+        ] {
+            let collection = parse(&release_json(variant, ""));
+            assert_eq!(collection.tmdb, None);
+            assert_eq!(collection.show, None);
+            assert_eq!(collection.numbering().to_string(), numbering);
+        }
+    }
+
+    #[test]
+    fn tmdb_numbering_keeps_decimal_version_and_extra() {
+        let json = release_json(
+            r#""variant":"episode","episode":10,"decimal":5,"version":2,"extra":"END""#,
+            r#""tmdb":{"season":{"number":2},"episode":{"number":22}},"#,
+        );
+        assert_eq!(parse(&json).numbering().to_string(), "[S2 Ep 22.5v2END]");
+    }
+
+    #[test]
+    fn tmdb_that_does_not_fit_the_release_is_ignored() {
+        let episode = r#"{"season":{"number":1},"episode":{"number":1}}"#;
+        let batch = r#"{"season":{"number":1},"episodes":{"start":1,"end":2}}"#;
+        let both =
+            r#"{"season":{"number":1},"episode":{"number":1},"episodes":{"start":1,"end":2}}"#;
+        let neither = r#"{"season":{"number":1}}"#;
+        for (variant, tmdb) in [
+            (EPISODE_9, batch),
+            (EPISODE_9, both),
+            (EPISODE_9, neither),
+            (BATCH, episode),
+            (MOVIE, episode),
+            (MOVIE, batch),
+        ] {
+            let json = release_json(variant, &format!(r#""tmdb":{tmdb},"#));
+            assert_eq!(parse(&json).tmdb, None, "{variant} {tmdb}");
+        }
+    }
+
+    #[test]
+    fn malformed_tmdb_does_not_fail_the_message() {
+        for tmdb in [
+            "null",
+            "[]",
+            r#""text""#,
+            r#"{"episode":{"number":1}}"#,
+            r#"{"season":{"number":-1},"episode":{"number":1}}"#,
+            r#"{"season":{"number":1},"episode":1}"#,
+        ] {
+            let json = release_json(EPISODE_9, &format!(r#""tmdb":{tmdb},"#));
+            let collection = parse(&json);
+            assert_eq!(collection.tmdb, None, "{tmdb}");
+            assert_eq!(release_number(&collection), 9);
+        }
+    }
+
+    #[test]
+    fn tmdb_drops_blank_names_and_invalid_posters() {
+        let json = release_json(
+            EPISODE_9,
+            r#""tmdb":{"season":{"number":2,"poster_url":"not a url"},"episode":{"number":9,"name":"  "}},"#,
+        );
+        assert_eq!(parse(&json).tmdb, Some(episode_match(2, None, 9, None)));
     }
 
     #[test]
