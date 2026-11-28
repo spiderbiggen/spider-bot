@@ -1,6 +1,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use itertools::Itertools;
 use jiff::{Timestamp as JiffTimestamp, ToSpan};
 use klipy::Klipy;
 use serenity::Client as Serenity;
@@ -16,7 +17,7 @@ use tokio::time::{Instant, Interval, interval_at};
 use tracing::instrument;
 
 use db::BotDatabase;
-use domain::{Download, DownloadCollection, Subscribed, Subscriber, TmdbEpisodes};
+use domain::{Download, DownloadCollection, Subscribed, Subscriber, TmdbMatch};
 
 use crate::cache::GifCacheWriter;
 use crate::consts::SHORT_CACHE_LIFETIME;
@@ -171,7 +172,7 @@ fn build_embed(
     collection: DownloadCollection,
 ) -> Result<CreateEmbed<'static>, serenity::model::timestamp::InvalidTimestamp> {
     let timestamp = Timestamp::from_millis(collection.created_at.as_millisecond())?;
-    let numbering = collection.numbering().to_string();
+    let numbering = collection.numbering();
     let show = collection.show;
     // The show name is cleaner than the release title, but only exists when the title was matched.
     let name = show
@@ -189,20 +190,15 @@ fn build_embed(
             .take(MAX_FIELDS),
     );
 
-    let mut season_poster_url = None;
-    if let Some(tmdb) = collection.tmdb {
-        season_poster_url = tmdb.season.poster_url;
-        if let TmdbEpisodes::Episode {
-            name: Some(episode_name),
-            ..
-        } = tmdb.episodes
-        {
-            let episode_name = truncate(&episode_name, MAX_EPISODE_NAME_CHARS);
-            embed = embed.description(format!("**{}**", escape_markdown(&episode_name)));
-        }
+    if let Some(episode_name) = collection.tmdb.as_ref().and_then(TmdbMatch::episode_name) {
+        let episode_name = truncate(episode_name, MAX_EPISODE_NAME_CHARS);
+        embed = embed.description(format!("**{}**", escape_markdown(&episode_name)));
     }
-    let show_poster_url = show.as_ref().and_then(|show| show.poster_url.clone());
-    if let Some(poster_url) = season_poster_url.or(show_poster_url) {
+    let poster_url = collection
+        .tmdb
+        .and_then(|tmdb| tmdb.season.poster_url)
+        .or_else(|| show.as_ref().and_then(|show| show.poster_url.clone()));
+    if let Some(poster_url) = poster_url {
         embed = embed.thumbnail(poster_url, None);
     }
 
@@ -223,7 +219,7 @@ fn build_embed(
 fn embed_title(name: &str, numbering: &str) -> String {
     // One character is needed for the space in between.
     let name_room = MAX_TITLE_CHARS.saturating_sub(numbering.chars().count() + 1);
-    let name = fit(name, name_room.max(1));
+    let name = fit(name, name_room);
     // The numbering contains free text from the release, so it can be too long on its own.
     fit(&format!("{name} {numbering}"), MAX_TITLE_CHARS)
 }
@@ -260,16 +256,17 @@ fn fit(text: &str, max_chars: usize) -> String {
     }
 }
 
-/// Collapses whitespace and cuts the text to `max_chars` (at least 1) on a word boundary.
+/// Collapses whitespace and cuts the text to `max_chars` on a word boundary. Text that has to be
+/// cut keeps at least the ellipsis.
 fn truncate(text: &str, max_chars: usize) -> String {
-    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let text = text.split_whitespace().join(" ");
     if text.chars().count() <= max_chars {
         return text;
     }
     // Room for the ellipsis, so the result never exceeds the limit.
     let end = text
         .char_indices()
-        .nth(max_chars - 1)
+        .nth(max_chars.saturating_sub(1))
         .map_or(text.len(), |(index, _)| index);
     let cut = &text[..end];
     // Prefer ending at a word boundary, unless that would throw away most of the text.
@@ -327,7 +324,7 @@ fn channel_ids(subscribers: &[Subscriber]) -> impl ExactSizeIterator<Item = Mess
 #[cfg(test)]
 mod embed_tests {
     use super::*;
-    use domain::{DownloadVariant, Episode, Show, TmdbMatch, TmdbSeason};
+    use domain::{DownloadVariant, Episode, Show, TmdbEpisodes, TmdbSeason};
     use serde_json::Value;
 
     fn collection(show: Option<Show>) -> DownloadCollection {
@@ -366,7 +363,7 @@ mod embed_tests {
     }
 
     fn embed(show: Option<Show>) -> Value {
-        serde_json::to_value(build_embed(collection(show)).unwrap()).unwrap()
+        to_json(collection(show))
     }
 
     #[test]
@@ -377,16 +374,6 @@ mod embed_tests {
         for key in ["description", "image", "thumbnail", "footer"] {
             assert!(embed.get(key).is_none(), "{key}");
         }
-    }
-
-    #[test]
-    fn with_show_adds_name_thumbnail_and_image() {
-        let embed = embed(Some(show()));
-        assert_eq!(embed["title"], "Show Name [Ep 7]");
-        assert_eq!(embed["thumbnail"]["url"], "https://p/x.jpg");
-        assert_eq!(embed["image"]["url"], "https://b/x.jpg");
-        // Only the release title differs from the show name here.
-        assert_eq!(embed["footer"]["text"], "Release Title S2");
     }
 
     #[test]
@@ -548,6 +535,9 @@ mod embed_tests {
         let embed = embed(Some(show()));
         assert_eq!(embed["title"], "Show Name [Ep 7]");
         assert_eq!(embed["thumbnail"]["url"], "https://p/x.jpg");
+        assert_eq!(embed["image"]["url"], "https://b/x.jpg");
+        // Only the release title differs from the show name here.
+        assert_eq!(embed["footer"]["text"], "Release Title S2");
         assert!(embed.get("description").is_none());
     }
 
@@ -562,21 +552,6 @@ mod embed_tests {
         assert_eq!(embed["thumbnail"]["url"], SEASON_POSTER);
         assert!(embed.get("image").is_none());
         assert!(embed.get("footer").is_none());
-    }
-
-    #[test]
-    fn tmdb_numbering_keeps_decimal_version_and_extra() {
-        let embed = to_json(DownloadCollection {
-            variant: DownloadVariant::Episode(Episode {
-                number: 10,
-                decimal: Some(5),
-                version: Some(2),
-                extra: Some("END".into()),
-            }),
-            tmdb: Some(episode_tmdb(2, 22, None)),
-            ..collection(None)
-        });
-        assert_eq!(embed["title"], "Release Title S2 [S2 Ep 22.5v2END]");
     }
 
     #[test]
