@@ -16,7 +16,7 @@ use tokio::time::{Instant, Interval, interval_at};
 use tracing::instrument;
 
 use db::BotDatabase;
-use domain::{Download, DownloadCollection, Subscribed, Subscriber};
+use domain::{Download, DownloadCollection, Subscribed, Subscriber, TmdbEpisodes};
 
 use crate::cache::GifCacheWriter;
 use crate::consts::SHORT_CACHE_LIFETIME;
@@ -160,13 +160,18 @@ impl MessageChannelId {
     }
 }
 
-/// Longest overview shown in an embed: roughly two lines on desktop.
-const MAX_OVERVIEW_CHARS: usize = 120;
+// Discord's embed limits, in characters.
+const MAX_TITLE_CHARS: usize = 256;
+const MAX_FOOTER_CHARS: usize = 2048;
+const MAX_FIELDS: usize = 25;
+/// Longest episode name shown, well within Discord's limit for descriptions.
+const MAX_EPISODE_NAME_CHARS: usize = 200;
 
 fn build_embed(
     collection: DownloadCollection,
 ) -> Result<CreateEmbed<'static>, serenity::model::timestamp::InvalidTimestamp> {
     let timestamp = Timestamp::from_millis(collection.created_at.as_millisecond())?;
+    let numbering = collection.numbering().to_string();
     let show = collection.show;
     // The show name is cleaner than the release title, but only exists when the title was matched.
     let name = show
@@ -175,29 +180,52 @@ fn build_embed(
         .filter(|name| !name.is_empty())
         .unwrap_or(&collection.title)
         .to_owned();
-    let title = format!("{name} {}", collection.variant);
+    let title = embed_title(&name, &numbering);
     tracing::Span::current().record("title", &title);
 
-    let mut embed = CreateEmbed::new()
-        .title(title)
-        .timestamp(timestamp)
-        .fields(download_fields(collection.downloads));
+    let mut embed = CreateEmbed::new().title(title).timestamp(timestamp).fields(
+        download_fields(collection.downloads)
+            .into_iter()
+            .take(MAX_FIELDS),
+    );
+
+    let mut season_poster_url = None;
+    if let Some(tmdb) = collection.tmdb {
+        season_poster_url = tmdb.season.poster_url;
+        if let TmdbEpisodes::Episode {
+            name: Some(episode_name),
+            ..
+        } = tmdb.episodes
+        {
+            let episode_name = truncate(&episode_name, MAX_EPISODE_NAME_CHARS);
+            embed = embed.description(format!("**{}**", escape_markdown(&episode_name)));
+        }
+    }
+    let show_poster_url = show.as_ref().and_then(|show| show.poster_url.clone());
+    if let Some(poster_url) = season_poster_url.or(show_poster_url) {
+        embed = embed.thumbnail(poster_url, None);
+    }
+
     if let Some(show) = show {
         let names = alternative_names(&name, &collection.title, &show);
         if !names.is_empty() {
-            embed = embed.footer(CreateEmbedFooter::new(names.join(" · ")));
-        }
-        if let Some(overview) = show.overview {
-            embed = embed.description(truncate_overview(&overview));
-        }
-        if let Some(poster_url) = show.poster_url {
-            embed = embed.thumbnail(poster_url, None);
+            let footer = fit(&names.join(" · "), MAX_FOOTER_CHARS);
+            embed = embed.footer(CreateEmbedFooter::new(footer));
         }
         if let Some(backdrop_url) = show.backdrop_url {
             embed = embed.image(backdrop_url, None);
         }
     }
     Ok(embed)
+}
+
+/// Joins the name and numbering, shortening the name first so the numbering stays readable.
+fn embed_title(name: &str, numbering: &str) -> String {
+    // One character is needed for the space in between.
+    let name_room = MAX_TITLE_CHARS.saturating_sub(numbering.chars().count() + 1);
+    let name = fit(name, name_room.max(1));
+    // The numbering contains free text from the release, so it can be too long on its own.
+    fit(&format!("{name} {numbering}"), MAX_TITLE_CHARS)
 }
 
 /// The other names of a show (release title, romaji, original), without repeating the displayed
@@ -222,16 +250,26 @@ fn alternative_names<'a>(
     names
 }
 
-/// Collapses whitespace and cuts the text to [`MAX_OVERVIEW_CHARS`] on a word boundary.
-fn truncate_overview(overview: &str) -> String {
-    let text = overview.split_whitespace().collect::<Vec<_>>().join(" ");
-    if text.chars().count() <= MAX_OVERVIEW_CHARS {
+/// Returns the text unchanged when it has at most `max_chars` characters, and truncates it
+/// otherwise.
+fn fit(text: &str, max_chars: usize) -> String {
+    if text.chars().count() <= max_chars {
+        text.to_owned()
+    } else {
+        truncate(text, max_chars)
+    }
+}
+
+/// Collapses whitespace and cuts the text to `max_chars` (at least 1) on a word boundary.
+fn truncate(text: &str, max_chars: usize) -> String {
+    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if text.chars().count() <= max_chars {
         return text;
     }
     // Room for the ellipsis, so the result never exceeds the limit.
     let end = text
         .char_indices()
-        .nth(MAX_OVERVIEW_CHARS - 1)
+        .nth(max_chars - 1)
         .map_or(text.len(), |(index, _)| index);
     let cut = &text[..end];
     // Prefer ending at a word boundary, unless that would throw away most of the text.
@@ -243,6 +281,18 @@ fn truncate_overview(overview: &str) -> String {
         "{}…",
         cut.trim_end_matches(|c: char| c.is_whitespace() || ",.;:-".contains(c))
     )
+}
+
+/// Escapes the characters Discord would read as formatting, links or mentions.
+fn escape_markdown(text: &str) -> String {
+    let mut escaped = String::with_capacity(text.len());
+    for c in text.chars() {
+        if r"\*_~`|[]<>".contains(c) {
+            escaped.push('\\');
+        }
+        escaped.push(c);
+    }
+    escaped
 }
 
 fn download_fields<I>(downloads: I) -> impl IntoIterator<Item = (String, String, bool)>
@@ -277,7 +327,7 @@ fn channel_ids(subscribers: &[Subscriber]) -> impl ExactSizeIterator<Item = Mess
 #[cfg(test)]
 mod embed_tests {
     use super::*;
-    use domain::{DownloadVariant, Episode, Show};
+    use domain::{DownloadVariant, Episode, Show, TmdbMatch, TmdbSeason};
     use serde_json::Value;
 
     fn collection(show: Option<Show>) -> DownloadCollection {
@@ -299,6 +349,7 @@ mod embed_tests {
                 file_name: "f".into(),
             }],
             show,
+            tmdb: None,
         }
     }
 
@@ -309,7 +360,6 @@ mod embed_tests {
             name: "Show Name".into(),
             romaji_name: None,
             original_name: None,
-            overview: Some("A short overview.".into()),
             poster_url: Some("https://p/x.jpg".into()),
             backdrop_url: Some("https://b/x.jpg".into()),
         }
@@ -320,7 +370,7 @@ mod embed_tests {
     }
 
     #[test]
-    fn without_show_uses_release_title_and_no_extras() {
+    fn without_show_or_tmdb_uses_release_title_and_no_extras() {
         let embed = embed(None);
         assert_eq!(embed["title"], "Release Title S2 [Ep 7]");
         assert_eq!(embed["fields"][0]["name"], "1080p");
@@ -330,10 +380,9 @@ mod embed_tests {
     }
 
     #[test]
-    fn with_show_adds_name_description_thumbnail_and_image() {
+    fn with_show_adds_name_thumbnail_and_image() {
         let embed = embed(Some(show()));
         assert_eq!(embed["title"], "Show Name [Ep 7]");
-        assert_eq!(embed["description"], "A short overview.");
         assert_eq!(embed["thumbnail"]["url"], "https://p/x.jpg");
         assert_eq!(embed["image"]["url"], "https://b/x.jpg");
         // Only the release title differs from the show name here.
@@ -367,11 +416,9 @@ mod embed_tests {
     #[test]
     fn partial_show_only_adds_what_is_present() {
         let embed = embed(Some(Show {
-            overview: None,
             poster_url: None,
             ..show()
         }));
-        assert!(embed.get("description").is_none());
         assert!(embed.get("thumbnail").is_none());
         assert_eq!(embed["image"]["url"], "https://b/x.jpg");
     }
@@ -385,32 +432,227 @@ mod embed_tests {
         assert_eq!(embed["title"], "Release Title S2 [Ep 7]");
     }
 
+    const SEASON_POSTER: &str = "https://p/season.jpg";
+
+    fn episode_tmdb(season: u32, number: u32, name: Option<&str>) -> TmdbMatch {
+        TmdbMatch {
+            season: TmdbSeason {
+                number: season,
+                poster_url: Some(SEASON_POSTER.into()),
+            },
+            episodes: TmdbEpisodes::Episode {
+                number,
+                name: name.map(Into::into),
+            },
+        }
+    }
+
+    fn to_json(collection: DownloadCollection) -> Value {
+        serde_json::to_value(build_embed(collection).unwrap()).unwrap()
+    }
+
+    fn chars(value: &Value) -> usize {
+        value.as_str().unwrap().chars().count()
+    }
+
     #[test]
-    fn short_overview_is_kept_and_whitespace_collapsed() {
+    fn single_episode_with_every_field() {
+        let embed = to_json(DownloadCollection {
+            variant: DownloadVariant::Episode(Episode {
+                number: 9,
+                decimal: Some(5),
+                version: Some(2),
+                extra: Some("END".into()),
+            }),
+            tmdb: Some(episode_tmdb(2, 9, Some("Episode title"))),
+            ..collection(Some(Show {
+                tvdb_id: Some(424_242),
+                romaji_name: Some("Romaji Name".into()),
+                original_name: Some("オリジナル".into()),
+                ..show()
+            }))
+        });
+        assert_eq!(embed["title"], "Show Name [S2 Ep 9.5v2END]");
+        assert_eq!(embed["description"], "**Episode title**");
+        assert_eq!(embed["thumbnail"]["url"], SEASON_POSTER);
+        assert_eq!(embed["image"]["url"], "https://b/x.jpg");
         assert_eq!(
-            truncate_overview(
-                "one
-
-two   three"
-            ),
-            "one two three"
+            embed["footer"]["text"],
+            "Release Title S2 · Romaji Name · オリジナル"
         );
-        let exact = "a".repeat(MAX_OVERVIEW_CHARS);
-        assert_eq!(truncate_overview(&exact), exact);
     }
 
     #[test]
-    fn long_overview_is_cut_at_a_word_boundary() {
-        let text = "word ".repeat(40);
-        let result = truncate_overview(&text);
+    fn tmdb_numbering_replaces_the_release_numbering() {
+        let embed = to_json(DownloadCollection {
+            tmdb: Some(episode_tmdb(1, 38, None)),
+            ..collection(Some(show()))
+        });
+        assert_eq!(embed["title"], "Show Name [S1 Ep 38]");
+        // The release's own season stays visible through its title.
+        assert_eq!(embed["footer"]["text"], "Release Title S2");
+    }
+
+    #[test]
+    fn season_with_only_a_number_falls_back_to_the_show_poster() {
+        let mut tmdb = episode_tmdb(2, 7, Some("Episode title"));
+        tmdb.season.poster_url = None;
+        let embed = to_json(DownloadCollection {
+            tmdb: Some(tmdb),
+            ..collection(Some(show()))
+        });
+        assert_eq!(embed["title"], "Show Name [S2 Ep 7]");
+        assert_eq!(embed["thumbnail"]["url"], "https://p/x.jpg");
+    }
+
+    #[test]
+    fn episode_without_a_name_has_no_description() {
+        let embed = to_json(DownloadCollection {
+            tmdb: Some(episode_tmdb(2, 7, None)),
+            ..collection(Some(show()))
+        });
+        assert_eq!(embed["title"], "Show Name [S2 Ep 7]");
+        assert!(embed.get("description").is_none());
+    }
+
+    #[test]
+    fn batch_shows_the_tmdb_range() {
+        let embed = to_json(DownloadCollection {
+            variant: DownloadVariant::Batch(1..=12),
+            tmdb: Some(TmdbMatch {
+                season: TmdbSeason {
+                    number: 3,
+                    poster_url: None,
+                },
+                episodes: TmdbEpisodes::Batch(13..=24),
+            }),
+            ..collection(Some(show()))
+        });
+        assert_eq!(embed["title"], "Show Name [S3 Batch (13-24)]");
+        assert!(embed.get("description").is_none());
+    }
+
+    #[test]
+    fn movie_has_no_numbering_or_description() {
+        let embed = to_json(DownloadCollection {
+            variant: DownloadVariant::Movie,
+            ..collection(Some(show()))
+        });
+        assert_eq!(embed["title"], "Show Name [Movie]");
+        assert!(embed.get("description").is_none());
+        assert_eq!(embed["thumbnail"]["url"], "https://p/x.jpg");
+    }
+
+    #[test]
+    fn without_tmdb_the_release_numbering_is_kept() {
+        let embed = embed(Some(show()));
+        assert_eq!(embed["title"], "Show Name [Ep 7]");
+        assert_eq!(embed["thumbnail"]["url"], "https://p/x.jpg");
+        assert!(embed.get("description").is_none());
+    }
+
+    #[test]
+    fn tmdb_without_show_still_adds_numbering_name_and_poster() {
+        let embed = to_json(DownloadCollection {
+            tmdb: Some(episode_tmdb(2, 19, Some("Episode title"))),
+            ..collection(None)
+        });
+        assert_eq!(embed["title"], "Release Title S2 [S2 Ep 19]");
+        assert_eq!(embed["description"], "**Episode title**");
+        assert_eq!(embed["thumbnail"]["url"], SEASON_POSTER);
+        assert!(embed.get("image").is_none());
+        assert!(embed.get("footer").is_none());
+    }
+
+    #[test]
+    fn tmdb_numbering_keeps_decimal_version_and_extra() {
+        let embed = to_json(DownloadCollection {
+            variant: DownloadVariant::Episode(Episode {
+                number: 10,
+                decimal: Some(5),
+                version: Some(2),
+                extra: Some("END".into()),
+            }),
+            tmdb: Some(episode_tmdb(2, 22, None)),
+            ..collection(None)
+        });
+        assert_eq!(embed["title"], "Release Title S2 [S2 Ep 22.5v2END]");
+    }
+
+    #[test]
+    fn episode_name_markdown_is_escaped() {
+        let embed = to_json(DownloadCollection {
+            tmdb: Some(episode_tmdb(1, 1, Some("**a**_b\\ [c](d) <@1>\n`e`"))),
+            ..collection(None)
+        });
+        assert_eq!(
+            embed["description"],
+            r"**\*\*a\*\*\_b\\ \[c\](d) \<@1\> \`e\`**"
+        );
+    }
+
+    #[test]
+    fn long_non_ascii_text_stays_within_the_limits() {
+        let long = "長い題名🎬".repeat(1000);
+        let embed = to_json(DownloadCollection {
+            title: long.clone(),
+            tmdb: Some(episode_tmdb(2, 19, Some(&long))),
+            ..collection(Some(Show {
+                name: long.clone(),
+                romaji_name: Some(format!("romaji {long}")),
+                ..show()
+            }))
+        });
+        assert_eq!(chars(&embed["title"]), MAX_TITLE_CHARS);
+        let title = embed["title"].as_str().unwrap();
+        assert!(title.ends_with("… [S2 Ep 19]"), "{title}");
+        // The truncated name and the bold markers around it.
+        assert_eq!(chars(&embed["description"]), MAX_EPISODE_NAME_CHARS + 4);
+        assert_eq!(chars(&embed["footer"]["text"]), MAX_FOOTER_CHARS);
+    }
+
+    #[test]
+    fn oversized_release_extra_cannot_overflow_the_title() {
+        let embed = to_json(DownloadCollection {
+            variant: DownloadVariant::Episode(Episode {
+                number: 1,
+                decimal: None,
+                version: None,
+                extra: Some("é".repeat(500)),
+            }),
+            ..collection(None)
+        });
+        assert!(chars(&embed["title"]) <= MAX_TITLE_CHARS);
+    }
+
+    #[test]
+    fn no_more_fields_than_discord_allows() {
+        let mut many = collection(None);
+        many.downloads = vec![many.downloads[0].clone(); 30];
+        assert_eq!(
+            to_json(many)["fields"].as_array().unwrap().len(),
+            MAX_FIELDS
+        );
+    }
+
+    #[test]
+    fn short_text_is_kept_and_whitespace_collapsed() {
+        assert_eq!(truncate("one\n\ntwo   three", 20), "one two three");
+        let exact = "a".repeat(20);
+        assert_eq!(truncate(&exact, 20), exact);
+    }
+
+    #[test]
+    fn long_text_is_cut_at_a_word_boundary() {
+        let result = truncate(&"word ".repeat(40), 120);
         assert!(result.ends_with("word…"), "{result}");
-        assert!(result.chars().count() <= MAX_OVERVIEW_CHARS);
+        assert!(result.chars().count() <= 120);
     }
 
     #[test]
-    fn long_overview_without_spaces_and_multibyte_is_cut_safely() {
-        let result = truncate_overview(&"é".repeat(300));
-        assert_eq!(result.chars().count(), MAX_OVERVIEW_CHARS);
+    fn long_text_without_spaces_and_multibyte_is_cut_safely() {
+        let result = truncate(&"é".repeat(300), 120);
+        assert_eq!(result.chars().count(), 120);
         assert!(result.ends_with('…'));
     }
 }

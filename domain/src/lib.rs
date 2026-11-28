@@ -11,6 +11,22 @@ pub struct Episode {
     pub extra: Option<String>,
 }
 
+impl Episode {
+    /// Writes what follows the episode number: the decimal, version and extra.
+    fn fmt_suffix(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if let Some(decimal) = self.decimal {
+            write!(f, ".{decimal}")?;
+        }
+        if let Some(version) = self.version {
+            write!(f, "v{version}")?;
+        }
+        if let Some(extra) = &self.extra {
+            write!(f, "{extra}")?;
+        }
+        Ok(())
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Download {
     pub published_date: Timestamp,
@@ -29,6 +45,64 @@ pub struct DownloadCollection {
     pub downloads: Vec<Download>,
     /// The show these downloads belong to, when the service could match the title.
     pub show: Option<Show>,
+    /// Where the release is on TMDB, when the service could tell. It can change between reads, so
+    /// it must not be used to identify a release.
+    pub tmdb: Option<TmdbMatch>,
+}
+
+impl DownloadCollection {
+    /// The bracketed numbering to show: TMDB's season and episodes when there is a match for this
+    /// kind of release, and the release's own numbering otherwise.
+    #[must_use]
+    pub fn numbering(&self) -> impl Display + '_ {
+        Numbering(self)
+    }
+}
+
+struct Numbering<'a>(&'a DownloadCollection);
+
+impl Display for Numbering<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let DownloadCollection { variant, tmdb, .. } = self.0;
+        let Some(TmdbMatch { season, episodes }) = tmdb else {
+            return variant.fmt(f);
+        };
+        match (variant, episodes) {
+            (DownloadVariant::Episode(release), TmdbEpisodes::Episode { number, .. }) => {
+                write!(f, "[S{} Ep {number}", season.number)?;
+                release.fmt_suffix(f)?;
+                write!(f, "]")
+            }
+            (DownloadVariant::Batch(_), TmdbEpisodes::Batch(range)) => write!(
+                f,
+                "[S{} Batch ({}-{})]",
+                season.number,
+                range.start(),
+                range.end()
+            ),
+            _ => variant.fmt(f),
+        }
+    }
+}
+
+/// A release's position on TMDB, whose numbering can differ from the release's own.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TmdbMatch {
+    pub season: TmdbSeason,
+    pub episodes: TmdbEpisodes,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct TmdbSeason {
+    pub number: u32,
+    pub poster_url: Option<String>,
+}
+
+/// Episodes numbered within their TMDB season.
+#[derive(Debug, Clone, PartialEq)]
+pub enum TmdbEpisodes {
+    Episode { number: u32, name: Option<String> },
+    Batch(RangeInclusive<u32>),
 }
 
 /// Show metadata the anime service matched to a release title.
@@ -41,7 +115,6 @@ pub struct Show {
     pub romaji_name: Option<String>,
     /// The name in the original language, when the service knows it.
     pub original_name: Option<String>,
-    pub overview: Option<String>,
     pub poster_url: Option<String>,
     pub backdrop_url: Option<String>,
 }
@@ -61,15 +134,7 @@ impl Display for DownloadVariant {
             }
             DownloadVariant::Episode(episode) => {
                 write!(f, "[Ep {}", episode.number)?;
-                if let Some(decimal) = episode.decimal {
-                    write!(f, ".{decimal}")?;
-                }
-                if let Some(version) = episode.version {
-                    write!(f, "v{version}")?;
-                }
-                if let Some(extra) = &episode.extra {
-                    write!(f, "{extra}")?;
-                }
+                episode.fmt_suffix(f)?;
                 write!(f, "]")
             }
             DownloadVariant::Movie => write!(f, "[Movie]"),
