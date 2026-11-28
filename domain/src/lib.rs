@@ -11,22 +11,6 @@ pub struct Episode {
     pub extra: Option<String>,
 }
 
-impl Episode {
-    /// Writes what follows the episode number: the decimal, version and extra.
-    fn fmt_suffix(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        if let Some(decimal) = self.decimal {
-            write!(f, ".{decimal}")?;
-        }
-        if let Some(version) = self.version {
-            write!(f, "v{version}")?;
-        }
-        if let Some(extra) = &self.extra {
-            write!(f, "{extra}")?;
-        }
-        Ok(())
-    }
-}
-
 #[derive(Debug, Clone, PartialEq)]
 pub struct Download {
     pub published_date: Timestamp,
@@ -54,33 +38,17 @@ impl DownloadCollection {
     /// The bracketed numbering to show: TMDB's season and episodes when there is a match for this
     /// kind of release, and the release's own numbering otherwise.
     #[must_use]
-    pub fn numbering(&self) -> impl Display + '_ {
-        Numbering(self)
-    }
-}
-
-struct Numbering<'a>(&'a DownloadCollection);
-
-impl Display for Numbering<'_> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let DownloadCollection { variant, tmdb, .. } = self.0;
-        let Some(TmdbMatch { season, episodes }) = tmdb else {
-            return variant.fmt(f);
+    pub fn numbering(&self) -> String {
+        let Some(TmdbMatch { season, episodes }) = &self.tmdb else {
+            return self.variant.to_string();
         };
-        match (variant, episodes) {
+        let season = Some(season.number);
+        match (&self.variant, episodes) {
             (DownloadVariant::Episode(release), TmdbEpisodes::Episode { number, .. }) => {
-                write!(f, "[S{} Ep {number}", season.number)?;
-                release.fmt_suffix(f)?;
-                write!(f, "]")
+                episode_label(season, *number, release)
             }
-            (DownloadVariant::Batch(_), TmdbEpisodes::Batch(range)) => write!(
-                f,
-                "[S{} Batch ({}-{})]",
-                season.number,
-                range.start(),
-                range.end()
-            ),
-            _ => variant.fmt(f),
+            (DownloadVariant::Batch(_), TmdbEpisodes::Batch(range)) => batch_label(season, range),
+            _ => self.variant.to_string(),
         }
     }
 }
@@ -90,6 +58,17 @@ impl Display for Numbering<'_> {
 pub struct TmdbMatch {
     pub season: TmdbSeason,
     pub episodes: TmdbEpisodes,
+}
+
+impl TmdbMatch {
+    /// The episode's title, when this matches a single episode that has one.
+    #[must_use]
+    pub fn episode_name(&self) -> Option<&str> {
+        match &self.episodes {
+            TmdbEpisodes::Episode { name, .. } => name.as_deref(),
+            TmdbEpisodes::Batch(_) => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -129,17 +108,36 @@ pub enum DownloadVariant {
 impl Display for DownloadVariant {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            DownloadVariant::Batch(range) => {
-                write!(f, "[Batch ({}-{})]", range.start(), range.end())
-            }
+            DownloadVariant::Batch(range) => f.write_str(&batch_label(None, range)),
             DownloadVariant::Episode(episode) => {
-                write!(f, "[Ep {}", episode.number)?;
-                episode.fmt_suffix(f)?;
-                write!(f, "]")
+                f.write_str(&episode_label(None, episode.number, episode))
             }
-            DownloadVariant::Movie => write!(f, "[Movie]"),
+            DownloadVariant::Movie => f.write_str("[Movie]"),
         }
     }
+}
+
+/// The decimal, version and extra always come from the release, while `number` can be the
+/// release's own or TMDB's.
+fn episode_label(season: Option<u32>, number: u32, release: &Episode) -> String {
+    let season = season_prefix(season);
+    let decimal = release.decimal.map(|decimal| format!(".{decimal}"));
+    let version = release.version.map(|version| format!("v{version}"));
+    format!(
+        "[{season}Ep {number}{}{}{}]",
+        decimal.unwrap_or_default(),
+        version.unwrap_or_default(),
+        release.extra.as_deref().unwrap_or_default()
+    )
+}
+
+fn batch_label(season: Option<u32>, range: &RangeInclusive<u32>) -> String {
+    let season = season_prefix(season);
+    format!("[{season}Batch ({}-{})]", range.start(), range.end())
+}
+
+fn season_prefix(season: Option<u32>) -> String {
+    season.map_or_default(|season| format!("S{season} "))
 }
 
 #[derive(Debug, Clone, PartialEq)]

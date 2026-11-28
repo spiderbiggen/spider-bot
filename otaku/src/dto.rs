@@ -336,10 +336,7 @@ mod tests {
     }
 
     fn movie_json(show: &str) -> String {
-        format!(
-            r#"{{"title":"Show","variant":"movie","created_at":"2026-11-20T16:02:24Z",
-            "updated_at":"2026-11-20T16:02:28Z","downloads":{DOWNLOADS},"show":{show}}}"#
-        )
+        release_json(MOVIE, &format!(r#""show":{show},"#))
     }
 
     #[test]
@@ -454,7 +451,7 @@ mod tests {
                 extra: Some("END".into()),
             })
         );
-        assert_eq!(collection.numbering().to_string(), "[S2 Ep 9.5v2END]");
+        assert_eq!(collection.numbering(), "[S2 Ep 9.5v2END]");
         assert_eq!(
             collection.tmdb,
             Some(episode_match(
@@ -476,7 +473,7 @@ mod tests {
         let collection = parse(&json);
         assert_eq!(release_number(&collection), 10);
         assert_eq!(collection.tmdb, Some(episode_match(1, None, 38, None)));
-        assert_eq!(collection.numbering().to_string(), "[S1 Ep 38]");
+        assert_eq!(collection.numbering(), "[S1 Ep 38]");
     }
 
     #[test]
@@ -491,7 +488,7 @@ mod tests {
             collection.tmdb.as_ref().unwrap().episodes,
             domain::TmdbEpisodes::Batch(13..=36)
         );
-        assert_eq!(collection.numbering().to_string(), "[S3 Batch (13-36)]");
+        assert_eq!(collection.numbering(), "[S3 Batch (13-36)]");
     }
 
     #[test]
@@ -504,7 +501,7 @@ mod tests {
             let collection = parse(&release_json(variant, ""));
             assert_eq!(collection.tmdb, None);
             assert_eq!(collection.show, None);
-            assert_eq!(collection.numbering().to_string(), numbering);
+            assert_eq!(collection.numbering(), numbering);
         }
     }
 
@@ -514,7 +511,7 @@ mod tests {
             r#""variant":"episode","episode":10,"decimal":5,"version":2,"extra":"END""#,
             r#""tmdb":{"season":{"number":2},"episode":{"number":22}},"#,
         );
-        assert_eq!(parse(&json).numbering().to_string(), "[S2 Ep 22.5v2END]");
+        assert_eq!(parse(&json).numbering(), "[S2 Ep 22.5v2END]");
     }
 
     #[test]
