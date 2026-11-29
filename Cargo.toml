@@ -9,6 +9,9 @@ description = "Discord bot for the 'Turtle Force' discord"
 [workspace]
 members = ["db", "domain", "otaku", "klipy"]
 
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
 [workspace.lints.clippy]
 all = { level = "deny", priority = -1 }
 pedantic = { level = "warn", priority = -1 }

@@ -22,7 +22,7 @@ RUN <<-EOF
 EOF
 
 RUN rustup target add $(cat /rust_target.txt)
-RUN cargo build --release --target $(cat /rust_target.txt)
+RUN cargo build --locked --release --target $(cat /rust_target.txt)
 RUN cp ./target/$(cat /rust_target.txt)/release/spider-bot /spider-bot
 
 FROM gcr.io/distroless/cc-debian12 AS application
