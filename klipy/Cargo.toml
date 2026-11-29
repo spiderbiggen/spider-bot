@@ -21,3 +21,6 @@ strum = "0.28.0"
 strum_macros = "0.28.0"
 thiserror = { workspace = true }
 url = { workspace = true, features = ["serde"] }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["net", "io-util"] }

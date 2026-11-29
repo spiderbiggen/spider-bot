@@ -54,7 +54,7 @@ The bot loads `.env` on startup. It also **registers its slash commands globally
 - Write doc comments (`///`) on public items. Keep inline comments for non-obvious "why".
 - Use `tracing` (`#[instrument]`, `info!`, etc.), not `println!`. `db/build.rs` uses `println!` because that's how build scripts talk to Cargo.
 - Dates and times use `jiff`, not `chrono`. Discord embeds need serenity's `Timestamp`; convert where the embed is built.
-- Never print, hard-code or commit secrets, and don't print `.env` values. `KLIPY_TOKEN` is part of the request URL, and `reqwest::Error` includes that URL when displayed. The current code doesn't strip it, so redact Klipy errors before sharing logs, and use `without_url()` in new error handling. The `Debug` output of `Klipy`, and so of `SpiderBot`, contains the key; don't log either.
+- Never print, hard-code or commit secrets, and don't print `.env` values. `KLIPY_TOKEN` is part of the request URL, and `reqwest::Error` includes that URL when displayed. `klipy::Error` strips it when converting from `reqwest::Error`, and `Klipy`'s `Debug` output leaves the key out. Keep it that way: convert with `?` or `From` instead of building `Error::Request` directly, and never log Klipy request URLs.
 - Keep `README.md` current when setup or behavior changes, and keep this file current when structure, workflows or conventions change.
 - Avoid unrelated formatting or refactoring in the same change.
 - The toolchain is pinned in `rust-toolchain.toml`, and CI and release builds install that version. Renovate bumps it in its own PR, which is where new clippy lints should be fixed. `Local.Dockerfile` pins the Rust version separately, so keep the two in step. Don't switch CI back to floating `stable`.
