@@ -5,5 +5,8 @@
 /.idea/codeStyles
 /.idea/dataSources
 /.idea/dataSources.xml
+/.idea/data_source_mapping.xml
+/.idea/db-forest-config.xml
 /.idea/misc.xml
+/.idea/queries/
 /.idea/sqldialects.xml
