@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Guidance for AI coding agents working in this repo. See `README.md` for the overview. Its configuration table is incomplete; see "Running locally" below.
+Guidance for AI coding agents working in this repo. See `README.md` for the overview, commands, anime subscriptions and configuration.
 
 ## Commands
 
@@ -28,7 +28,7 @@ The argument filters by test name. The root `spider-bot` package has only a bina
 
 - `DISCORD_TOKEN` and `KLIPY_TOKEN`.
 - A running Postgres, configured with `PGHOST`, `PGPORT`, `PGUSER`, `PGPASSWORD` and `PGDATABASE`. The bot connects without a URL, so it doesn't read `DATABASE_URL`. It applies migrations on startup.
-- Optionally `ANIME_URL`, the base URL of the anime service. It can reference other environment variables (expanded by `envmnt`). Without it, the bot logs a warning and sends no anime notifications.
+- Optionally `ANIME_URL`, the base URL of the anime service. `envmnt` expands `$VAR`, `${VAR}` and `%VAR%` in it and replaces undefined ones with nothing, even where such text was meant to be part of the URL. If it's unset, the bot sends no anime notifications and logs a warning, which the default log level hides. An empty value doesn't turn notifications off.
 - Optionally `RUST_LOG`; only errors are logged by default.
 
 The bot loads `.env` on startup. It also **registers its slash commands globally** on every start, replacing those of the Discord application that owns the token. Use a separate development application, never the deployed bot's token.

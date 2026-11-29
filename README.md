@@ -157,9 +157,10 @@ Optional settings read by the libraries the bot uses:
 
 Pushing a `v*.*.*` tag runs the `Release` workflow, which:
 
+- Runs all the CI checks first. If any fail, nothing is built or published.
 - Builds static musl binaries for amd64 and arm64.
 - Publishes a Docker image for both to `ghcr.io/spiderbiggen/spider-bot`, tagged with the version and `sha-<short commit hash>`. Stable versions also get the major.minor tag and `latest`, plus a major tag from `v1` onwards.
-- Creates a GitHub release with a generated changelog. It is marked as a pre-release if the tag contains `-`, such as `v1.2.3-rc.1`. The binaries aren't attached to it.
+- Creates a GitHub release with a generated changelog, once the image has been pushed. It is marked as a pre-release if the tag contains `-`, such as `v1.2.3-rc.1`. The binaries aren't attached to it.
 - **Deploys stable tags** (those without `-`): after the image is published, it triggers a Portainer redeploy by POSTing to the webhook in the `PORTAINER_WEBHOOK_URL` repository secret.
 
 The workflow doesn't compare the tag with the version in `Cargo.toml`, which is what `/version` reports. Bump it there and in `Cargo.lock`, commit as `chore(release): vX.Y.Z`, and then tag that commit.
@@ -168,4 +169,4 @@ A new version applies its database migrations as soon as it starts, so take any 
 
 ## Layout
 
-The root crate is the bot itself: commands, the GIF cache, background tasks and notification embeds. `db/` holds database access, queries and migrations, `domain/` the shared types, `klipy/` the Klipy API client and `otaku/` the anime service client.
+The root crate is the bot itself: commands, the GIF cache, background tasks and notification embeds. `db/` holds database access, queries and migrations, `domain/` the shared types, `klipy/` the Klipy API client and `otaku/` the anime service client. See `AGENTS.md` for details.
