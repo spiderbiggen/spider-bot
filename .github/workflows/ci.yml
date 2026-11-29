@@ -8,6 +8,8 @@ on:
   push:
     branches: [master]
   pull_request:
+  # The release workflow runs these checks before it builds anything.
+  workflow_call:
 
 # Cancel in-progress runs for the same PR when new commits are pushed.
 concurrency:
@@ -20,7 +22,7 @@ env:
 jobs:
   fmt:
     runs-on: ubuntu-latest
-    name: stable / fmt
+    name: fmt
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install Rust toolchain
@@ -31,7 +33,7 @@ jobs:
 
   clippy:
     runs-on: ubuntu-latest
-    name: stable / clippy
+    name: clippy
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install Rust toolchain
@@ -49,7 +51,7 @@ jobs:
       matrix:
         os: [ubuntu-latest, ubuntu-24.04-arm]
     runs-on: ${{ matrix.os }}
-    name: ${{ matrix.os }} / stable / test
+    name: test (${{ matrix.os }})
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install Rust toolchain
@@ -61,3 +63,30 @@ jobs:
       # --all-targets skips doctests, see https://github.com/rust-lang/cargo/issues/6669
       - name: cargo test --doc
         run: cargo test --locked --workspace --doc --no-fail-fast
+
+  # The release binaries are static musl builds, which the other jobs don't cover.
+  musl:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            target: x86_64-unknown-linux-musl
+          - os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-musl
+    runs-on: ${{ matrix.os }}
+    name: build (${{ matrix.target }})
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install Musl toolchain
+        run: |
+          sudo apt update
+          sudo apt install -y musl-tools musl-dev
+      - name: Install Rust toolchain
+        # Reads the version and components from rust-toolchain.toml
+        run: |
+          rustup toolchain install --profile minimal
+          rustup target add ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: cargo build
+        run: cargo build --locked --all-targets --target=${{ matrix.target }}

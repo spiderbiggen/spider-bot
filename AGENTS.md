@@ -13,7 +13,7 @@ cargo test --locked --workspace --all-targets --no-fail-fast
 cargo test --locked --workspace --doc --no-fail-fast             # --all-targets skips doctests
 ```
 
-CI (`.github/workflows/ci.yml`) runs these, with `cargo fmt --all -- --check` for formatting, and runs the tests on both x86_64 and arm64 Linux. Run all of them before finishing a code change, and focused tests while iterating:
+CI (`.github/workflows/ci.yml`) runs these, with `cargo fmt --all -- --check` for formatting, and runs the tests on both x86_64 and arm64 Linux. It also builds the static musl targets that releases ship, for both architectures. Run all four commands above before finishing a code change, and focused tests while iterating:
 
 ```sh
 cargo test --locked -p spider-bot embed_tests::movie_has_no_numbering_or_description
@@ -47,7 +47,7 @@ The bot loads `.env` on startup. It also **registers its slash commands globally
 
 ## Conventions
 
-- The workspace lints deny Clippy's `all` group, warn on `pedantic`, and allow `missing_panics_doc`, `missing_errors_doc`, `module_name_repetitions` and `single_match_else`. New crates need `[lints] workspace = true`. Don't weaken lints, skip tests or suppress failures to make a change pass.
+- The workspace lints forbid `unsafe`, deny Clippy's `all` group, warn on `pedantic`, and allow `missing_panics_doc`, `missing_errors_doc`, `module_name_repetitions` and `single_match_else`. New crates need `[lints] workspace = true`. Don't weaken lints, skip tests or suppress failures to make a change pass.
 - Add or update tests for behavior changes, including invalid-input and edge cases. Tests live in `#[cfg(test)]` modules next to the code. Keep them independent of Discord, Klipy, Postgres and the external network; the `otaku` tests use a local TCP server.
 - Avoid `unwrap` and `expect` outside `main` and tests. Propagate errors instead.
 - Prefer iterators over manual loops, unless the iterator chain becomes hard to read.
@@ -74,5 +74,7 @@ The bot loads `.env` on startup. It also **registers its slash commands globally
 ## Git
 
 - Commit messages follow Conventional Commits (`feat:`, `fix:`, `chore(deps):`).
+- `master` requires CI status checks by job name. Renaming a CI job means updating the branch protection settings too.
+- Pin GitHub Actions to a commit SHA, with the version in a trailing comment.
 - Dependency bumps come from Renovate. Don't hand-edit `Cargo.lock` beyond what cargo produces.
-- Releases start by pushing a `v*.*.*` tag (`.github/workflows/release.yml`). Past releases first bumped the version in `Cargo.toml` and `Cargo.lock` in a `chore(release): vX.Y.Z` commit. The workflow builds static amd64 and arm64 binaries, pushes an image to GHCR and creates the GitHub release with generated notes. For a tag without `-`, it then triggers a Portainer redeploy, so **pushing such a tag deploys**. The workflow runs no tests. Don't tag or create releases unless asked.
+- Releases start by pushing a `v*.*.*` tag (`.github/workflows/release.yml`). Past releases first bumped the version in `Cargo.toml` and `Cargo.lock` in a `chore(release): vX.Y.Z` commit. The workflow first runs all of `ci.yml`, then builds static amd64 and arm64 binaries, pushes an image to GHCR and, once that succeeds, creates the GitHub release with generated notes. For a tag without `-`, it then triggers a Portainer redeploy, so **pushing such a tag deploys**. Don't tag or create releases unless asked.
