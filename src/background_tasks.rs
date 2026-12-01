@@ -152,7 +152,7 @@ impl MessageChannelId {
                 let Some(guild) = cache.guild(guild_id) else {
                     return format!("{guild_id} #{channel_id}");
                 };
-                let Some(channel) = guild.channels.get(&channel_id) else {
+                let Some(channel) = guild.viewable_channels.get(&channel_id) else {
                     return format!("{} #{channel_id}", guild.name);
                 };
                 format!("{} #{}", guild.name, channel.base.name)
