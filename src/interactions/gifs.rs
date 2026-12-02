@@ -5,6 +5,7 @@ use crate::cache::{GifCacheReader, GifCacheWriter};
 use crate::consts::LONG_CACHE_LIFETIME;
 use crate::context::{Context, GifCacheExt};
 use crate::interactions::CommandError;
+use games::Game;
 use klipy::models::Format;
 use klipy::{Config, Klipy};
 use poise::serenity_prelude as serenity;
@@ -101,9 +102,13 @@ async fn send_gif_message(
 }
 
 #[instrument(skip_all)]
-pub(crate) async fn refresh_global_gif_cache(klipy: &Klipy<'_>, writer: &GifCacheWriter) {
+pub(crate) async fn refresh_global_gif_cache(
+    klipy: &Klipy<'_>,
+    writer: &GifCacheWriter,
+    popular_games: &[Game],
+) {
     sleep::refresh_sleep_gifs(klipy, writer).await;
-    play::refresh_play_gifs(klipy, writer).await;
+    play::refresh_play_gifs(klipy, writer, popular_games).await;
     refresh_gif_cache(klipy, writer).await;
 }
 
