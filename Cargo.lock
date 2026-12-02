@@ -841,6 +841,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "games"
+version = "0.1.0"
+dependencies = [
+ "reqwest",
+ "serde",
+ "thiserror",
+ "tokio",
+ "url",
+]
+
+[[package]]
 name = "generic-array"
 version = "0.14.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2347,6 +2358,7 @@ dependencies = [
  "dotenv",
  "envmnt",
  "futures",
+ "games",
  "itertools 0.15.0",
  "jiff",
  "klipy",

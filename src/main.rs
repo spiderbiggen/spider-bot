@@ -6,9 +6,11 @@ use crate::interactions::gifs::GifError;
 use anyhow::Context;
 use db::{BotDatabase, DatabaseConnection};
 use dotenv::dotenv;
+use games::GamesClient;
 use klipy::models::{ContentFilter, Format};
 use klipy::{Config, Klipy};
 use poise::CreateReply;
+use popular_games::PopularGames;
 use serenity::all::{Client, ClientBuilder, GatewayIntents, Http as DiscordHttp, Token};
 use std::env;
 use std::sync::Arc;
@@ -19,6 +21,7 @@ mod cache;
 mod consts;
 mod context;
 mod interactions;
+mod popular_games;
 mod util;
 
 pub(crate) const BASE_GIF_CONFIG: Config = Config::new()
@@ -32,13 +35,16 @@ pub(crate) struct SpiderBot {
     pub(crate) gif_cache: GifCacheReader,
     pub(crate) gif_cache_writer: GifCacheWriter,
     pub(crate) klipy: Klipy<'static>,
+    pub(crate) popular_games: PopularGames,
+    pub(crate) games: Option<GamesClient>,
     pub(crate) database: BotDatabase,
 }
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let (discord_token, klipy_token, anime_url) = initialize()?;
-    let (bot, database) = create_application_resources(klipy_token).await?;
+    let (bot, database) =
+        create_application_resources(klipy_token, games_client_from_env()).await?;
     start_background_tasks(&bot)?;
     let mut client = create_discord_client(discord_token, bot).await?;
 
@@ -82,8 +88,32 @@ fn initialize() -> anyhow::Result<(Token, &'static str, Option<&'static str>)> {
     Ok((discord_token, klipy_token, anime_url))
 }
 
+/// Reads `GAMES_URL`, the address of the games service's listing, like `https://host/games`.
+/// Without it the bot only suggests the games it knows itself.
+fn games_client_from_env() -> Option<GamesClient> {
+    let Ok(value) = env::var("GAMES_URL") else {
+        tracing::warn!("GAMES_URL is not set, only built-in games are suggested");
+        return None;
+    };
+    let url = match url::Url::parse(&value) {
+        Ok(url) if matches!(url.scheme(), "http" | "https") => url,
+        Ok(_) => {
+            tracing::warn!("GAMES_URL must start with http:// or https://");
+            return None;
+        }
+        Err(error) => {
+            tracing::warn!("GAMES_URL is not a valid URL: {error}");
+            return None;
+        }
+    };
+    GamesClient::new(url)
+        .inspect_err(|error| tracing::warn!("Failed to create the games client: {error}"))
+        .ok()
+}
+
 async fn create_application_resources(
     klipy_token: &'static str,
+    games: Option<GamesClient>,
 ) -> anyhow::Result<(SpiderBot, BotDatabase)> {
     let database = db::connect(env!("CARGO_PKG_NAME")).await?;
     database.migrate().await?;
@@ -93,6 +123,8 @@ async fn create_application_resources(
         gif_cache,
         gif_cache_writer: gif_cache_writer.clone(),
         klipy: Klipy::with_config(klipy_token, None, Some(BASE_GIF_CONFIG)),
+        popular_games: PopularGames::default(),
+        games,
         database: database.clone(),
     };
 
@@ -100,7 +132,12 @@ async fn create_application_resources(
 }
 
 fn start_background_tasks(bot: &SpiderBot) -> anyhow::Result<()> {
-    start_gif_updater(bot.klipy.clone(), bot.gif_cache_writer.clone())?;
+    start_gif_updater(
+        bot.klipy.clone(),
+        bot.gif_cache_writer.clone(),
+        bot.games.clone(),
+        bot.popular_games.clone(),
+    )?;
     start_cache_trim(bot.gif_cache_writer.clone());
     Ok(())
 }

@@ -25,7 +25,15 @@ The bot needs no privileged gateway intents. Invite it with the `bot` and `appli
 
 `/play` and `/hurry` reply with a message and then post the GIF separately, with its notification suppressed. `/morbin` and `/sleep` reply with the GIF link. A user you name in `/play` or `/hurry` is pinged. Without one, the message says `@here` but doesn't notify anyone.
 
-`/play` suggests these games as you type: Apex Legends, Battlefield, Call of Duty, Chivalry 2, Halo Infinite, League of Legends, Lethal Company, Overwatch 2, Phasmophobia, Rimworld and Sid Meier's Civilization VII. You can also enter any other game. Text that isn't one of the listed names goes through a profanity filter and is rejected if it fails.
+`/play` suggests games as you type, in this order:
+
+1. Built-in games whose name or alias starts with what you typed: Apex Legends, Battlefield, Call of Duty (also `cod` and `warzone`), Chivalry 2, Halo Infinite, League of Legends (`lol`), Lethal Company, Overwatch 2 (`ow`), Phasmophobia, Rimworld and Sid Meier's Civilization VII. With nothing typed, all of them are listed.
+2. The most popular multiplayer games, whose name contains what you typed.
+3. After three characters, games the games service finds for what you typed, most popular first. Without a service, or when it doesn't answer within 1.5 seconds, this step is skipped.
+
+You can also enter any other game. Text that isn't the exact name of a suggested built-in or popular game goes through a profanity filter and is rejected if it fails. A game from step 3 that isn't among the popular games is filtered like other text.
+
+The popular games come from the games service, a mirror of IGDB's games (its `GET /games` with `sort_by=popularity&multiplayer=true`). The bot fetches the 100 most popular when it starts and every 6 hours. It keeps the old list if a refresh fails or returns nothing, and has no list until the first fetch succeeds. The GIFs of the first 25 are cached with the built-in games.
 
 `/sleep` picks from a seasonal collection from October 1 to 31 (Halloween) and from April 2 to 6 (Easter), using UTC dates. These Easter dates are fixed and don't follow the calendar's Easter. In any season, each use has a 1 in 150 chance of posting a particular frog GIF.
 
@@ -33,6 +41,7 @@ Searches use Klipy's `low` content filter and the `nl` locale, and ask for up to
 
 - The bot fills the cache for the built-in searches when it starts, and refreshes it every 6 hours, at 00:00, 06:00, 12:00 and 18:00 UTC. A seasonal collection is also fetched from the day before its season starts.
 - `/play` with a game that isn't cached searches Klipy right away.
+- The built-in games and the 25 most popular games are cached ahead of time.
 - Cached results expire after 24 hours, and expired ones are removed hourly. The cache is empty after a restart, so a command can answer "no gifs found" until the first refresh reaches its search.
 
 ## True Coin
@@ -82,6 +91,7 @@ You need:
 - PostgreSQL. The database must already exist; the bot applies its migrations on startup, so its user needs permission to change the schema.
 - A Discord application with a bot token, and a Klipy API key.
 - For notifications only, a running anime service.
+- Optionally, the games service, for the games `/play` suggests.
 
 > [!WARNING]
 > On every start the bot replaces the global slash commands of the application that owns `DISCORD_TOKEN`. For local development, use a separate application, not the one the deployed bot uses.
@@ -116,6 +126,7 @@ The bot reads environment variables. At startup it also loads the nearest `.env`
 |---------------|----------|---------|---------------------------------------------------------------------------------|
 | DISCORD_TOKEN | Yes      |         | Discord bot token                                                               |
 | KLIPY_TOKEN   | Yes      |         | Klipy API key                                                                   |
+| GAMES_URL     | No       |         | Address of the games service's listing, like `https://host/games`, for the games `/play` suggests. It must start with `http://` or `https://`. If it is unset or invalid, the bot only suggests its built-in games, and logs a warning that the default log level hides |
 | ANIME_URL     | No       |         | Base URL of the anime service; leave it unset (not empty) to turn notifications off. `$VAR`, `${VAR}` and `%VAR%` are expanded, see below |
 | RUST_LOG      | No       | `error` | Log filter, for example `info`                                                  |
 
@@ -169,4 +180,4 @@ A new version applies its database migrations as soon as it starts, so take any 
 
 ## Layout
 
-The root crate is the bot itself: commands, the GIF cache, background tasks and notification embeds. `db/` holds database access, queries and migrations, `domain/` the shared types, `klipy/` the Klipy API client and `otaku/` the anime service client. See `AGENTS.md` for details.
+The root crate is the bot itself: commands, the GIF cache, background tasks and notification embeds. `db/` holds database access, queries and migrations, `domain/` the shared types, `games/` the games service client, `klipy/` the Klipy API client and `otaku/` the anime service client. See `AGENTS.md` for details.

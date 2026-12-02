@@ -1,6 +1,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use games::GamesClient;
 use itertools::Itertools;
 use jiff::{Timestamp as JiffTimestamp, ToSpan};
 use klipy::Klipy;
@@ -22,6 +23,7 @@ use domain::{Download, DownloadCollection, Subscribed, Subscriber, TmdbMatch};
 use crate::cache::GifCacheWriter;
 use crate::consts::SHORT_CACHE_LIFETIME;
 use crate::interactions::gifs;
+use crate::popular_games::PopularGames;
 
 fn interval_at_previous_period(period: Duration) -> anyhow::Result<Interval> {
     anyhow::ensure!(
@@ -38,12 +40,17 @@ fn interval_at_previous_period(period: Duration) -> anyhow::Result<Interval> {
 pub(crate) fn start_gif_updater(
     klipy: Klipy<'static>,
     gif_cache_writer: GifCacheWriter,
+    games: Option<GamesClient>,
+    popular_games: PopularGames,
 ) -> anyhow::Result<()> {
     let mut interval = interval_at_previous_period(Duration::try_from(6.hours())?)?;
     tokio::spawn(async move {
         loop {
             interval.tick().await;
-            gifs::refresh_global_gif_cache(&klipy, &gif_cache_writer).await;
+            if let Some(games) = &games {
+                popular_games.refresh(games).await;
+            }
+            gifs::refresh_global_gif_cache(&klipy, &gif_cache_writer, &popular_games.get()).await;
         }
     });
     Ok(())
