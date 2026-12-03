@@ -88,7 +88,7 @@ fn initialize() -> anyhow::Result<(Token, &'static str, Option<&'static str>)> {
     Ok((discord_token, klipy_token, anime_url))
 }
 
-/// Reads `GAMES_URL`, the address of the games service's listing, like `https://host/games`.
+/// Reads `GAMES_URL`, the base URL of the games service, like `http://host:8000`.
 /// Without it the bot only suggests the games it knows itself.
 fn games_client_from_env() -> Option<GamesClient> {
     let Ok(value) = env::var("GAMES_URL") else {

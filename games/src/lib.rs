@@ -33,23 +33,24 @@ struct GamesResponse {
     games: Vec<Game>,
 }
 
-/// Client for `GET /games` of the games service.
+/// Client for version 1 of the games service's API.
 #[derive(Debug, Clone)]
 pub struct GamesClient {
-    url: Url,
+    base: Url,
     client: reqwest::Client,
     search_timeout: Duration,
 }
 
 impl GamesClient {
-    /// Creates a client for the games listing at `url`, for example `https://host/games`.
+    /// Creates a client for the games service at `base`, for example `http://host:8000`. The
+    /// versioned API paths are added to any path `base` has.
     ///
     /// # Errors
     ///
     /// Returns an error when the HTTP client cannot be created.
-    pub fn new(url: Url) -> Result<Self, Error> {
+    pub fn new(base: Url) -> Result<Self, Error> {
         Ok(Self {
-            url,
+            base,
             client: reqwest::Client::builder().build()?,
             search_timeout: SEARCH_TIMEOUT,
         })
@@ -61,7 +62,7 @@ impl GamesClient {
     ///
     /// Returns an error when the service cannot be reached or doesn't answer with games.
     pub async fn popular_multiplayer(&self, limit: u16) -> Result<Vec<Game>, Error> {
-        let mut url = self.url.clone();
+        let mut url = self.endpoint(&["games"]);
         url.query_pairs_mut()
             .append_pair("sort_by", "popularity")
             .append_pair("multiplayer", "true")
@@ -76,12 +77,23 @@ impl GamesClient {
     ///
     /// Returns an error when the service cannot be reached in time or doesn't answer with games.
     pub async fn search(&self, name: &str, limit: u16) -> Result<Vec<Game>, Error> {
-        let mut url = self.url.clone();
+        let mut url = self.endpoint(&["games"]);
         url.query_pairs_mut()
             .append_pair("name", name)
             .append_pair("sort_by", "popularity")
             .append_pair("limit", &limit.min(MAX_LIMIT).to_string());
         self.list(url, self.search_timeout).await
+    }
+
+    /// The URL of an endpoint of version 1 of the API.
+    fn endpoint(&self, segments: &[&str]) -> Url {
+        let mut url = self.base.clone();
+        // Only URLs that cannot be a base, like `mailto:`, have no segments, and requesting one
+        // fails anyway.
+        if let Ok(mut path) = url.path_segments_mut() {
+            path.pop_if_empty().push("v1").extend(segments);
+        }
+        url
     }
 
     async fn list(&self, url: Url, timeout: Duration) -> Result<Vec<Game>, Error> {
@@ -112,7 +124,7 @@ mod tests {
     /// request target it receives.
     async fn serve(response: String) -> (GamesClient, tokio::task::JoinHandle<String>) {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let url = Url::parse(&format!("http://{}/games", listener.local_addr().unwrap())).unwrap();
+        let url = Url::parse(&format!("http://{}", listener.local_addr().unwrap())).unwrap();
         let handle = tokio::spawn(async move {
             let (mut socket, _) = listener.accept().await.unwrap();
             let mut buf = [0u8; 4096];
@@ -127,7 +139,7 @@ mod tests {
 
     fn query_of(target: &str) -> Vec<(String, String)> {
         let url = Url::parse(&format!("http://localhost{target}")).unwrap();
-        assert_eq!(url.path(), "/games");
+        assert_eq!(url.path(), "/v1/games");
         url.query_pairs()
             .map(|(k, v)| (k.into_owned(), v.into_owned()))
             .collect()
@@ -138,6 +150,20 @@ mod tests {
             .iter()
             .map(|&(k, v)| (k.to_owned(), v.to_owned()))
             .collect()
+    }
+
+    #[test]
+    fn api_paths_are_added_to_the_base_url() {
+        for (base, expected) in [
+            ("http://host:8000", "http://host:8000/v1/games"),
+            ("http://host:8000/", "http://host:8000/v1/games"),
+            ("https://host/mirror", "https://host/mirror/v1/games"),
+            ("https://host/mirror/", "https://host/mirror/v1/games"),
+        ] {
+            let client = GamesClient::new(Url::parse(base).unwrap()).unwrap();
+
+            assert_eq!(client.endpoint(&["games"]).as_str(), expected, "{base}");
+        }
     }
 
     const TWO_GAMES: &str = r#"{"games":[

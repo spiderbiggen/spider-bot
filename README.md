@@ -33,7 +33,7 @@ The bot needs no privileged gateway intents. Invite it with the `bot` and `appli
 
 You can also enter any other game. Text that isn't the exact name of a suggested built-in or popular game goes through a profanity filter and is rejected if it fails. A game from step 3 that isn't among the popular games is filtered like other text.
 
-The popular games come from the games service, a mirror of IGDB's games (its `GET /games` with `sort_by=popularity&multiplayer=true`). The bot fetches the 100 most popular when it starts and every 6 hours. It keeps the old list if a refresh fails or returns nothing, and has no list until the first fetch succeeds. The GIFs of the first 25 are cached with the built-in games.
+The popular games come from the games service, a mirror of IGDB's games (its `GET /v1/games` with `sort_by=popularity&multiplayer=true`). The bot fetches the 100 most popular when it starts and every 6 hours. It keeps the old list if a refresh fails or returns nothing, and has no list until the first fetch succeeds. The GIFs of the first 25 are cached with the built-in games.
 
 `/sleep` picks from a seasonal collection from October 1 to 31 (Halloween) and from April 2 to 6 (Easter), using UTC dates. These Easter dates are fixed and don't follow the calendar's Easter. In any season, each use has a 1 in 150 chance of posting a particular frog GIF.
 
@@ -126,7 +126,7 @@ The bot reads environment variables. At startup it also loads the nearest `.env`
 |---------------|----------|---------|---------------------------------------------------------------------------------|
 | DISCORD_TOKEN | Yes      |         | Discord bot token                                                               |
 | KLIPY_TOKEN   | Yes      |         | Klipy API key                                                                   |
-| GAMES_URL     | No       |         | Address of the games service's listing, like `https://host/games`, for the games `/play` suggests. It must start with `http://` or `https://`. If it is unset or invalid, the bot only suggests its built-in games, and logs a warning that the default log level hides |
+| GAMES_URL     | No       |         | Base URL of the games service, like `http://host:8000`, for the games `/play` suggests. The bot adds the API paths, such as `/v1/games`, itself. It must start with `http://` or `https://`. If it is unset or invalid, the bot only suggests its built-in games, and logs a warning that the default log level hides |
 | ANIME_URL     | No       |         | Base URL of the anime service; leave it unset (not empty) to turn notifications off. `$VAR`, `${VAR}` and `%VAR%` are expanded, see below |
 | RUST_LOG      | No       | `error` | Log filter, for example `info`                                                  |
 
