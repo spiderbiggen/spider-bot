@@ -52,6 +52,7 @@ thiserror = { workspace = true }
 tokio = { workspace = true }
 tracing = { workspace = true }
 tracing-subscriber = { version = "0.3.17", features = ["env-filter"] }
+unicode-normalization = "0.1.25"
 url = { workspace = true }
 
 [dependencies.serenity]
@@ -70,6 +71,7 @@ features = [
 
 [dev-dependencies]
 serde_json = "1"
+tokio = { workspace = true, features = ["net", "io-util"] }
 
 [profile.dev.package.sqlx-macros]
 opt-level = 3

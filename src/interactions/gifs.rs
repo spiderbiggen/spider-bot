@@ -30,6 +30,10 @@ pub(crate) enum GifError {
     RestrictedQuery(String),
     #[error("no gifs found")]
     NoGifs,
+    #[error("I couldn't find that game")]
+    UnknownGame,
+    #[error("The games service didn't answer, try again later")]
+    GamesUnavailable,
 }
 
 async fn play_autocomplete<'a>(
@@ -49,6 +53,10 @@ pub(crate) async fn play(
     #[autocomplete = "play_autocomplete"]
     game: Option<String>,
 ) -> Result<(), CommandError> {
+    // Looking up a suggestion can take longer than Discord waits for a first answer.
+    if game.as_deref().and_then(play::Pick::parse).is_some() {
+        ctx.defer().await?;
+    }
     let mention = mention_or_here(user.as_ref());
     let output = play::get_command_output(&ctx, &mention, game.as_deref()).await?;
     ctx.reply(output.message).await?;

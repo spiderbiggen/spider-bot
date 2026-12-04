@@ -25,13 +25,21 @@ The bot needs no privileged gateway intents. Invite it with the `bot` and `appli
 
 `/play` and `/hurry` reply with a message and then post the GIF separately, with its notification suppressed. `/morbin` and `/sleep` reply with the GIF link. A user you name in `/play` or `/hurry` is pinged. Without one, the message says `@here` but doesn't notify anyone.
 
-`/play` suggests games as you type, in this order:
+`/play` suggests up to 25 games and series, such as all Pokémon games, as you type. Only their names are shown. With nothing typed, the built-in games are listed, followed by the most popular multiplayer games.
 
-1. Built-in games whose name or alias starts with what you typed: Apex Legends, Battlefield, Call of Duty (also `cod` and `warzone`), Chivalry 2, Halo Infinite, League of Legends (`lol`), Lethal Company, Overwatch 2 (`ow`), Phasmophobia, Rimworld and Sid Meier's Civilization VII. With nothing typed, all of them are listed.
-2. The most popular multiplayer games, whose name contains what you typed.
-3. After three characters, games the games service finds for what you typed, most popular first. Without a service, or when it doesn't answer within 1.5 seconds, this step is skipped.
+Once you type, the games service is searched, ignoring case and accents, and the suggestions are:
 
-You can also enter any other game. Text that isn't the exact name of a suggested built-in or popular game goes through a profanity filter and is rejected if it fails. A game from step 3 that isn't among the popular games is filtered like other text.
+1. A built-in game of which you typed a name or alias in full, such as `lol`.
+2. The search results, in the service's order. A series usually comes above its own games.
+3. Other built-in and popular games that match, if there is room.
+
+The built-in games are Apex Legends, Battlefield, Call of Duty (also `cod` and `warzone`), Chivalry 2, Halo Infinite, League of Legends (`lol`), Lethal Company, Overwatch 2 (`ow`), Phasmophobia, Rimworld and Sid Meier's Civilization VII. A name is suggested only once, even when a series and a game share it.
+
+Without a service, or when it doesn't answer within 1.5 seconds, only built-in games whose name or alias starts with what you typed and popular games whose name contains it are suggested. The ones that match best come first.
+
+A picked series or game is looked up in the service when the command runs, and the command fails if that isn't possible.
+
+You can also enter any other game. Typed text that isn't the exact name of a built-in or popular game goes through a profanity filter and is rejected if it fails. A game picked from the search results is accepted even if the filter dislikes its name, as long as the service lists it, which it doesn't do for adult games.
 
 The popular games come from the games service, a mirror of IGDB's games (its `GET /v1/games` with `sort_by=popularity&multiplayer=true`). The bot fetches the 100 most popular when it starts and every 6 hours. It keeps the old list if a refresh fails or returns nothing, and has no list until the first fetch succeeds. The GIFs of the first 25 are cached with the built-in games.
 

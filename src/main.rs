@@ -188,9 +188,12 @@ async fn on_error(error: poise::FrameworkError<'_, SpiderBot, CommandError>) {
     let err = match error {
         poise::FrameworkError::Command { ctx, error, .. } => {
             let error_message = match error {
-                CommandError::GifError(GifError::NoGifs | GifError::RestrictedQuery(_)) => {
-                    error.to_string()
-                }
+                CommandError::GifError(
+                    GifError::NoGifs
+                    | GifError::RestrictedQuery(_)
+                    | GifError::UnknownGame
+                    | GifError::GamesUnavailable,
+                ) => error.to_string(),
                 _ => "Internal error".to_string(),
             };
             tracing::error!("An error occurred in a command: {error}");
