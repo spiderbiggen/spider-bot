@@ -1,0 +1,4 @@
+# Gitignored files to copy into new worktrees (gitignore syntax).
+# Paths are anchored so copies in nested worktrees are not picked up.
+/.env
+/igdb/.env
