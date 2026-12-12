@@ -4,6 +4,8 @@
     "config:recommended"
   ],
   "minimumReleaseAge": "3 days",
+  "schedule": ["* * * * 1"],
+  "updateNotScheduled": false,
   "packageRules": [
     {
       "matchUpdateTypes": [
@@ -12,6 +14,7 @@
         "pin",
         "digest"
       ],
+      "groupName": "non-major dependencies",
       "automerge": true,
       "platformAutomerge": true
     }
