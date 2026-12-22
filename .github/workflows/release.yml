@@ -144,12 +144,42 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Find previous release tag
+        id: previous-tag
+        env:
+          CURRENT_TAG: ${{ github.ref_name }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          previous_tag=""
+          while read -r tag; do
+            [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || continue
+            [[ "$tag" == "$CURRENT_TAG" ]] && continue
+
+            # The changelog must start at the previous *published release*. A tag without one (for
+            # example a release that failed) would hide the changes made since the last real release.
+            [[ "$(gh release view "$tag" --json isDraft --jq .isDraft 2>/dev/null </dev/null)" == "false" ]] || continue
+
+            # Stable releases should start at the previous stable release.
+            if [[ "$CURRENT_TAG" == *-* || "$tag" != *-* ]]; then
+              previous_tag="$tag"
+              break
+            fi
+          # The suffix setting sorts v1.2.0-rc.1 before v1.2.0; by default git puts it after.
+          done < <(git -c versionsort.suffix=- tag --merged "$CURRENT_TAG" --sort=-version:refname)
+
+          echo "tag=$previous_tag" >> "$GITHUB_OUTPUT"
+
       - name: Update CHANGELOG
         id: changelog
         uses: requarks/changelog-action@bb0f257cc9bf3b652c06448c67233d79121e9cf9 # v1.12.0
         with:
           token: ${{ github.token }}
-          tag: ${{ github.ref_name }}
+          fromTag: ${{ github.ref_name }}
+          toTag: ${{ steps.previous-tag.outputs.tag }}
 
       - name: Create Release
         uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3.0.6
